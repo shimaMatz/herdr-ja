@@ -5,6 +5,7 @@ import { exists, mkdir, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
 import { v_flex, h_flex, Editor, EditorState, InputState, Input, TextView } from "gpui-base";
 import { tokenize, langOf, syntaxColor, untab, splitHits, matchRanges } from "./highlight.js";
+import { fileIcon } from "./file-icons.js";
 import { spaces, panes, focused, exec, readTextFile, writeTextFile, home, openOverlay, notify, watchFolder, theme, settings, window, props, closeOverlay, layout, shared, terminals } from "herdr";
 
 // 日本語版: このコピーが今見えているか。隠れているパネルは git を走らせない（ホームのような巨大なリポジトリで数十秒かかり、次の読み込みを止めていた）。
@@ -599,12 +600,11 @@ export default class Files extends View {
         .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); pathMenu(path, abs, entry.dir, this.ops()); })
         .child(entry.dir ? svg(`mods/ja-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-        .child(svg(`mods/ja-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
+        .child(entry.dir ? svg("mods/ja-files/folder.svg").size(14).flex_none().text_color(t.muted) : fileIcon(entry.name, 14, t))
         .child(div().flex_1().min_w(0).truncate().when(changed, el => el.text_color(mark === "A" ? t.ansi2 : mark === "D" ? t.ansi1 : t.foreground)).child(entry.name))
         .when(add > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi2).when(entry.dir, e => e.opacity(0.75)).child(`+${add}`)))
         .when(del > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi1).when(entry.dir, e => e.opacity(0.75)).child(`\u2212${del}`)))
-        .when(entry.dir && changed && !add && !del, el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))
-        .when(Boolean(mark), el => el.child(div().w(12).flex_none().text_size(11).text_color(mark === "A" ? t.ansi2 : mark === "D" || mark === "U" ? t.ansi1 : t.blocked).child({ A: "新", D: "削", U: "競", M: "変" }[mark] ?? mark))));
+        .when(entry.dir && changed && !add && !del, el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked))));
       if (entry.dir && open) this.rows(path, depth + 1, out, t);
     }
     return out;
@@ -654,7 +654,7 @@ export default class Files extends View {
         const i = path.lastIndexOf("/"), name = path.slice(i + 1), dir = i < 0 ? "" : path.slice(0, i);
         out.push(h_flex().id(`found-${path}`).h(28).flex_none().px(8).gap(7).items_center().rounded(7).cursor_pointer().when(this.file === path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
           .tooltip(path).on_click((_e, cx) => this.show(path, cx)).on_mouse_down("right", () => pathMenu(path, `${this.root}/${path}`, false, this.ops()))
-          .child(svg("mods/ja-files/file.svg").size(14).flex_none().text_color(t.muted))
+          .child(fileIcon(name, 14, t))
           .child(div().flex_none().max_w(240).truncate().child(name))
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir)));
       }
@@ -671,7 +671,7 @@ export default class Files extends View {
       out.push(h_flex().id(`hitfile-${path}`).h(26).flex_none().px(8).gap(7).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(path).on_mouse_down("right", () => pathMenu(path, `${this.root}/${path}`, false, this.ops()))
         .on_click((_e, cx) => { if (shut) this.hitClosed.delete(path); else this.hitClosed.add(path); cx.notify(); })
         .child(svg(`mods/ja-files/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
-        .child(svg("mods/ja-files/file.svg").size(13).flex_none().text_color(t.muted))
+        .child(fileIcon(name, 13, t))
         .child(div().flex_none().max_w(220).truncate().font_semibold().child(name))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir))
         .child(div().flex_none().px(5).rounded(8).bg(t.raised).text_size(10).text_color(t.muted).child(String(hits.length))));

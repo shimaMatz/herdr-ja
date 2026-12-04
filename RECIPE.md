@@ -21,7 +21,7 @@ Left to right:
     - **`panel`**: the original right panel (368px, `files` and `changes` stacked). It is used when no worktree view is open.
   - The status bar (`ja-workspace-status`).
 
-The changes view groups files under folder headings. Each heading has a folder icon and the dim directory. File names are indented beneath it, with 新 / 削 / 競 / 変 status and `+add −del`. The diff is syntax-colored and scrolls horizontally while the line-number and +/− columns (64px) stay pinned on the left. Width is computed with full-width characters counting as 2 columns.
+The changes view groups files under folder headings. Each heading has a folder icon and the dim directory. File names are indented beneath it, each with a file-type icon and `+add −del` (no status letter; the counts say it). The diff is syntax-colored and scrolls horizontally while the line-number and +/− columns (64px) stay pinned on the left. Width is computed with full-width characters counting as 2 columns.
 
 The files view has a search bar above the tree. A ファイル名 / 内容 toggle switches between filename and content search, and Aa / ab / .* toggle case, whole word and regex. The tree shows `+add −del` per file versus HEAD.
 
