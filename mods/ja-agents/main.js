@@ -61,13 +61,16 @@ const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[
 const SECTION = { 4: "要対応", 3: "完了", 2: "作業中", 1: "待機中" };
 const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
 
-function duration(ms) {
-  const m = Math.floor(ms / 60000);
-  if (m < 1) return "1分未満";
-  if (m < 60) return `${m}分`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}時間` : `${Math.floor(h / 24)}日`;
+// Context usage a statusline reported as the terminal label ctx=<used>/<size> (hooks/claude-context.sh).
+function context(label) {
+  const m = /^(\d+)\/(\d+)$/.exec(label ?? "");
+  if (!m || !Number(m[2])) return null;
+  const used = Number(m[1]);
+  const size = Number(m[2]);
+  return { used, size, pct: Math.round((100 * used) / size) };
 }
+
+const tokens = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
 
 // The agent's icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
@@ -84,7 +87,6 @@ export default class Agents extends View {
     this.pendingPins = JSON.parse(localStorage.getItem("pins") ?? "[]");
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
-    cx.timer.every(30000, (cx) => cx.notify());
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -220,6 +222,7 @@ export default class Agents extends View {
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
+    const ctxOf = new Map(all.map((k) => [k.address, context(k.labels?.ctx)]));
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
@@ -308,7 +311,7 @@ export default class Agents extends View {
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
-      const when = this.since(a);
+      const ctx = ctxOf.get(a.address);
       const idle = a.status === "idle" && !a.focused;
       const isPinned = a.pinned;
       const pin = div()
@@ -360,8 +363,14 @@ export default class Agents extends View {
           .when(full && Boolean(more), el => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${more}`))))
         .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
+        .when(Boolean(ctx), el => el.child(div()
+          .id(`ctx-${a.address}`)
+          .flex_none()
+          .text_size(11)
+          .text_color(ctx.pct >= 80 ? t.blocked : t.dim)
+          .tooltip(`コンテキスト ${tokens(ctx.used)} / ${tokens(ctx.size)} トークン`)
+          .child(`${ctx.pct}%`)))
         .when(this.hovered === a.address, el => el.child(pin))
-        .when(this.hovered !== a.address && Boolean(when), el => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .child(this.status(t, a, byPriority && !isPinned));
     };
 

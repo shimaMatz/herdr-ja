@@ -24,8 +24,10 @@
   - `ja-files`：ファイルツリーです。ファイルごとに `+追加 −削除` を表示します。上の検索欄では、ファイル名（あいまい検索）と内容（ripgrep）を切り替えられます。Aa / ab / .* で、大文字小文字の区別、単語単位、正規表現を切り替えます。
   - `ja-worktree`：worktree の作成 / 選択ダイアログです。worktree は今のスペースのタブとして開きます。worktree を削除するときは、その中で動いているタブだけを閉じます。
   - `ja-tabs`：タブバーです。右上のファイル / 変更ボタンは、worktree 表示が開いているときはそちらを切り替えます。
-  - `ja-agents`、`ja-pane`、`ja-workspace-chrome`、`ja-workspace-status`、`ja-menu`、`ja-new-menu`、`ja-picker`、`ja-help`、`ja-machine-add`、`ja-toast`：同梱の mod を日本語にしたものです。
+  - `ja-agents`：エージェント一覧です。Claude Code の行には、コンテキストの使用率（`42%` など）も表示します。80% 以上は「要対応」と同じ色になります。マウスを乗せると、トークン数を表示します。`hooks/claude-context.sh` が必要です（「使い方」を参照）。
+  - `ja-pane`、`ja-workspace-chrome`、`ja-workspace-status`、`ja-menu`、`ja-new-menu`、`ja-picker`、`ja-help`、`ja-machine-add`、`ja-toast`：同梱の mod を日本語にしたものです。
   - `ja-prompt`、`ja-confirm`：名前変更と閉じる確認のダイアログです。`ja-menu` と `ja-tabs` から呼び出します。
+- `hooks/claude-context.sh`：Claude Code の statusLine 用スクリプトです。エージェントの端末に `ctx=<使用量>/<上限>`（トークン数）のラベルを付け、`ja-agents` がそれを表示します。画面には何も出力しません。
 - `keys.json`：`ja` レイアウトでだけ有効なショートカットです。
 
   | キー | 動作 |
@@ -91,12 +93,26 @@ mod はその場で再読み込みされるので、アプリの再起動はい�
 - **変更をたたむ**：変更一覧のフォルダ見出しを押すと、その中のファイルをたたみます。たたんだ見出しには、ファイル数と `+追加 −削除` を表示します。
 - **右クリック**：ファイルやフォルダの相対パス・絶対パスをコピーできます。ファイルツリーでは、ファイルやフォルダの作成、名前の変更、削除もできます（このMacのファイルは、削除するとゴミ箱に移ります）。
 
+- **エージェントのコンテキスト使用量を見る**：スクリプトをコピーし、`~/.claude/settings.json` の statusLine と SessionEnd hook から呼び出します。数字は、エージェントが次に応答したときに表示されます。
+
+  ```sh
+  cp hooks/claude-context.sh ~/.claude/hooks/herdr-ja-context.sh
+  ```
+
+  ```json
+  "statusLine": { "type": "command", "command": "sh ~/.claude/hooks/herdr-ja-context.sh" },
+  "hooks": { "SessionEnd": [{ "hooks": [{ "type": "command", "command": "sh ~/.claude/hooks/herdr-ja-context.sh clear" }] }] }
+  ```
+
+  すでに statusLine のコマンドがある場合は、それを残したまま、同じ入力をこのスクリプトにも渡してください（`printf '%s' "$input" | sh ~/.claude/hooks/herdr-ja-context.sh`）。ほかのプログラムからも、`hc label "$HC_TERMINAL_ID" ctx=<使用量>/<上限>` を実行すれば同じように表示できます。
+
 ## プライバシー
 
 - `ja-spaces`、`ja-changes`、`ja-files`、`ja-menu`、`ja-worktree` は、選択中のスペースのフォルダで `git`（status、diff の numstat、ls-files、worktree）を実行します。
 - `ja-changes` と `ja-files` は、新規ファイルの行数を `wc` で数えます。
 - `ja-files` は、検索したときに選択中のフォルダで `rg` を実行します。
 - `ja-spaces`、`ja-picker`、`ja-machine-add` は、マシン一覧を取るために `hc`（herdr-core）を呼びます。
+- `hooks/claude-context.sh` は、使用量が変わったときに自分の端末に対して `hc label` を実行します。最後の値は `$TMPDIR/herdr-ja-ctx.<端末>` に保存します。
 - `ja-changes` と `ja-files` は、全ターミナルの選択範囲を0.4秒ごとに確認しています。新しい選択があったときだけ、クリップボードを一度読んで `パス:行番号` を取り出します。クリップボードに書き込むのは、パスのコピーをメニューで選んだときだけです。
 - `ja-files` がファイルを作成・名前変更・削除するのは、右クリックメニューから操作して確定したときだけです。プレビューに画像を出すため、画像を `~/.config/herdr-app/data/ja-files/preview/` に写し、1日より古い写しは消します。
 

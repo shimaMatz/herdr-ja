@@ -19,8 +19,10 @@ A Japanese layout for [herdr-app](https://herdr.dev) built around git worktrees.
   - `ja-files`: the file tree with `+add −del` per file. Its search bar has a ファイル名 (fuzzy) or 内容 (ripgrep) toggle, plus Aa / ab / .* for case, whole word and regex.
   - `ja-worktree`: the new/open worktree dialog. It opens worktrees as tabs in the current space and closes only the tabs inside a removed worktree.
   - `ja-tabs`: the tab bar, with ファイル / 変更 buttons that switch the worktree view when it is open.
-  - `ja-agents`, `ja-pane`, `ja-workspace-chrome`, `ja-workspace-status`, `ja-menu`, `ja-new-menu`, `ja-picker`, `ja-help`, `ja-machine-add`, `ja-toast`: translated versions of the shipped mods.
+  - `ja-agents`: the agents list, translated. Each Claude Code row also shows how full its context is (`42%`; 80% or more in the needs-you color), with the token counts on hover. It needs `hooks/claude-context.sh` (see Usage).
+  - `ja-pane`, `ja-workspace-chrome`, `ja-workspace-status`, `ja-menu`, `ja-new-menu`, `ja-picker`, `ja-help`, `ja-machine-add`, `ja-toast`: translated versions of the shipped mods.
   - `ja-prompt`, `ja-confirm`: the rename and close dialogs, which `ja-menu` and `ja-tabs` route to.
+- `hooks/claude-context.sh`: a Claude Code statusLine script. It labels the agent's terminal `ctx=<used>/<size>` (tokens) for `ja-agents`, and prints nothing.
 - `keys.json`: shortcuts scoped to the `ja` layout. F2 renames the tab, Shift+F2 renames the space, `cmd-w` closes the tab, `cmd-p` opens the picker, `cmd-/` opens help.
 
 ## Requirements
@@ -71,11 +73,25 @@ Mods reload live, so there is no need to restart the app. If `keys.json` in the 
 - **Fold changes:** click a folder heading in the changes list to fold it. A folded heading shows its file count and `+add −del`.
 - **Right-click a file or folder:** copy its relative or absolute path. In the file tree you can also create a file or folder, rename, or delete (on the local Mac, delete moves to the Trash).
 
+- **See each agent's context usage:** copy the script and point Claude Code's statusLine and SessionEnd hook at it in `~/.claude/settings.json`. The number appears after the agent's next reply.
+
+  ```sh
+  cp hooks/claude-context.sh ~/.claude/hooks/herdr-ja-context.sh
+  ```
+
+  ```json
+  "statusLine": { "type": "command", "command": "sh ~/.claude/hooks/herdr-ja-context.sh" },
+  "hooks": { "SessionEnd": [{ "hooks": [{ "type": "command", "command": "sh ~/.claude/hooks/herdr-ja-context.sh clear" }] }] }
+  ```
+
+  If you already have a statusLine command, keep it and pipe the same input into the script as well: `printf '%s' "$input" | sh ~/.claude/hooks/herdr-ja-context.sh`. Any program can show a number the same way, by running `hc label "$HC_TERMINAL_ID" ctx=<used>/<size>`.
+
 ## Privacy
 
 - `ja-spaces`, `ja-changes`, `ja-files`, `ja-menu` and `ja-worktree` run `git` (status, diff numstat, ls-files, worktree) in the focused space's folder. `ja-changes` and `ja-files` count lines of new files with `wc`.
 - `ja-files` runs `rg` in the focused folder when you search.
 - `ja-spaces`, `ja-picker` and `ja-machine-add` call `hc` (herdr-core) to list machines.
+- `hooks/claude-context.sh` runs `hc label` on its own terminal when the usage changes, and keeps the last value in `$TMPDIR/herdr-ja-ctx.<terminal>`.
 - `ja-changes` and `ja-files` check every terminal's selection every 0.4 seconds. When a new selection appears, they read the clipboard once to parse a `path:line`. They write to the clipboard only when you choose a copy-path menu item.
 - `ja-files` creates, renames and deletes files only from its right-click menu, after you confirm. To show images in a preview it copies them into `~/.config/herdr-app/data/ja-files/preview/` and removes copies older than a day.
 
