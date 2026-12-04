@@ -15,11 +15,11 @@ A Japanese layout for [herdr-app](https://herdr.dev) built around git worktrees.
 - `layouts/ja.json`: the layout, cloned from the shipped `main`. Besides the original right panel, it adds a `wt-panel` column (files / changes) that opens to the left of the terminals.
 - `mods/`: seventeen `ja-*` mods, all clones of the shipped mods.
   - `ja-spaces`: the spaces list. Under the focused space it lists that repo's worktrees: branch, メイン badge, uncommitted `+add −del 新N`, `×` to remove, and 「ワークツリーを追加」. Clicking a worktree opens the wide files / changes view.
-  - `ja-changes`: uncommitted changes, grouped under folder headings with file names beneath. The diff is syntax-colored, scrolls horizontally with the line numbers pinned, and highlights a referenced range.
-  - `ja-files`: the file tree with `+add −del` per file. Its search bar has a ファイル名 (fuzzy) or 内容 (ripgrep) toggle, plus Aa / ab / .* for case, whole word and regex.
+  - `ja-changes`: uncommitted changes, grouped under folder headings with file names beneath. The diff is syntax-colored, scrolls horizontally with the line numbers pinned, and highlights a referenced range. Each file has a file-type icon and `+add −del`; there is no 新/削/競/変 status letter, so a conflicted or zero-line change looks like any other changed file.
+  - `ja-files`: the file tree with a file-type icon and `+add −del` per file (no status letter). Its search bar has a ファイル名 (fuzzy) or 内容 (ripgrep) toggle, plus Aa / ab / .* for case, whole word and regex.
   - `ja-worktree`: the new/open worktree dialog. It opens worktrees as tabs in the current space and closes only the tabs inside a removed worktree.
   - `ja-tabs`: the tab bar, with ファイル / 変更 buttons that switch the worktree view when it is open.
-  - `ja-agents`: the agents list, translated. Each Claude Code row also shows how full its context is (`42%`; 80% or more in the needs-you color), with the token counts on hover. It needs `hooks/claude-context.sh` (see Usage).
+  - `ja-agents`: the agents list, translated. Each Claude Code row also shows how full its context is (`42%`; 80% or more in the needs-you color), with the token counts on hover. Rows no longer show how long ago the state changed. It needs `hooks/claude-context.sh` (see Usage).
   - `ja-pane`, `ja-workspace-chrome`, `ja-workspace-status`, `ja-menu`, `ja-new-menu`, `ja-picker`, `ja-help`, `ja-machine-add`, `ja-toast`: translated versions of the shipped mods.
   - `ja-prompt`, `ja-confirm`: the rename and close dialogs, which `ja-menu` and `ja-tabs` route to.
 - `hooks/claude-context.sh`: a Claude Code statusLine script. It labels the agent's terminal `ctx=<used>/<size>` (tokens) for `ja-agents`, and prints nothing.
@@ -30,6 +30,7 @@ A Japanese layout for [herdr-app](https://herdr.dev) built around git worktrees.
 - herdr-app 0.1.16. The `ja-*` mods are clones of that version's shipped mods, so a newer herdr-app may need its changes merged in.
 - [ripgrep](https://github.com/BurntSushi/ripgrep) (`brew install ripgrep`) for file search. Without it, filename search falls back to `git ls-files`, and content search does not work.
 - `git`.
+- `python3`, for `hooks/claude-context.sh`.
 
 ## Install
 
