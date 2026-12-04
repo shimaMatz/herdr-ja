@@ -1,6 +1,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, settings, props, closeOverlay, layout, shared, setShared, run, terminals, openOverlay } from "herdr";
+// 日本語版: ファイルの種類ごとのアイコン（ja-files/file-icons.js と同じ内容）。
+import { fileIcon } from "./file-icons.js";
 
 // 日本語版: このコピーが今見えているか。隠れているパネルは git を走らせない（ホームのような巨大なリポジトリで数十秒かかり、次の読み込みを止めていた）。
 function findNode(n, id) { if (!n) return null; if (n.id === id) return n; for (const c of n.children ?? []) { const r = findNode(c, id); if (r) return r; } return null; }
@@ -95,38 +97,6 @@ const countLines = (text) => text ? text.split("\n").length - Number(text.endsWi
 
 // Text draws a tab as nothing: pad each to the next 4-column stop.
 const untab = (text) => text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4));
-
-// 日本語版: ファイルの種類ごとのアイコン（ja-files/file-icons.js の写し。直すときは両方）。
-// 言語はアプリ同梱のロゴ（icons/、単色）を言語の色で塗る。それ以外は file.svg を種類ごとの色で塗る。
-const TS = ["icons/tsc.svg", "#3178c6"], JS = ["icons/node.svg", "#5fa04e"], SH = ["icons/shell.svg", null];
-const DATA = "#d4a72c", IMAGE = "#a074c4", WEB = "#e37933";
-const BY_EXT = {
-  ts: TS, tsx: TS, mts: TS, cts: TS, js: JS, jsx: JS, mjs: JS, cjs: JS,
-  py: ["icons/python.svg", "#3776ab"], go: ["icons/go.svg", "#00add8"], rs: ["icons/cargo.svg", "#dea584"],
-  swift: ["icons/swift.svg", "#f05138"], kt: ["icons/kotlin.svg", "#7f52ff"], kts: ["icons/kotlin.svg", "#7f52ff"],
-  java: ["icons/java.svg", "#e76f00"], rb: ["icons/ruby.svg", "#cc342d"], php: ["icons/php.svg", "#777bb4"],
-  dart: ["icons/dart.svg", "#0175c2"], lua: ["icons/lua.svg", "#6c78d4"], zig: ["icons/zig.svg", "#f7a41d"],
-  scala: ["icons/scala.svg", "#dc322f"], r: ["icons/r.svg", "#276dc3"], jl: ["icons/julia.svg", "#9558b2"],
-  hs: ["icons/ghci.svg", "#8f7fd6"], erl: ["icons/erl.svg", "#a90533"], ml: ["icons/ocaml.svg", "#ec6813"],
-  nix: ["icons/nix.svg", "#7ebae4"], tf: ["icons/terraform.svg", "#844fba"], prisma: ["icons/prisma.svg", "#5a67d8"],
-  astro: ["icons/astro.svg", "#ff5d01"], sh: SH, bash: SH, zsh: SH,
-  md: [null, "#519aba"], mdx: [null, "#519aba"],
-  json: [null, DATA], jsonc: [null, DATA], yaml: [null, DATA], yml: [null, DATA], toml: [null, DATA],
-  png: [null, IMAGE], jpg: [null, IMAGE], jpeg: [null, IMAGE], gif: [null, IMAGE], webp: [null, IMAGE], svg: [null, IMAGE], ico: [null, IMAGE],
-  html: [null, WEB], htm: [null, WEB], css: [null, WEB], scss: [null, WEB],
-};
-const BY_NAME = {
-  dockerfile: ["icons/docker.svg", "#2496ed"], makefile: ["icons/make.svg", null],
-  ".gitignore": ["icons/git.svg", "#f05032"], ".gitattributes": ["icons/git.svg", "#f05032"], ".gitmodules": ["icons/git.svg", "#f05032"],
-};
-
-// size の大きさのアイコン。当てはまらない種類は従来どおり灰色の file.svg。
-function fileIcon(path, size, t) {
-  const base = (path ?? "").split("/").pop().toLowerCase();
-  const ext = base.includes(".") ? base.split(".").pop() : "";
-  const [src, color] = BY_NAME[base] ?? (base.startsWith("dockerfile.") ? BY_NAME.dockerfile : BY_EXT[ext]) ?? [null, null];
-  return svg(src ?? "mods/ja-files/file.svg").size(size).flex_none().text_color(color ?? t.muted);
-}
 
 // 日本語版: 差分の簡易な色付け。言語は拡張子から大まかに分ける（完全な構文解析ではない）。
 // VS Code の Dark+ / Light+ に近い色。赤・緑は追加・削除の背景と紛れるので、トークンには使わない。

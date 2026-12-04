@@ -1,4 +1,5 @@
-// 日本語版: ファイルの種類ごとのアイコン（ja-changes の main.js にも同じ表がある。直すときは両方）。
+// 日本語版: ファイルの種類ごとのアイコン。ja-files と ja-changes に同じ内容で置く（mod は自分のフォルダの外を読めない）。
+// 直したら cp mods/ja-files/file-icons.js mods/ja-changes/ で揃え、cmp で同じことを確かめる。
 // 言語はアプリ同梱のロゴ（icons/、単色）を言語の色で塗る。それ以外は file.svg を種類ごとの色で塗る。
 import { svg } from "gpui-kit";
 
