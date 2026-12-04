@@ -6,7 +6,7 @@ A Japanese layout for [herdr-app](https://herdr.dev) built around git worktrees.
 - Every label, menu, dialog and toast is in Japanese.
 - Each space lists its repo's worktrees.
 - Clicking a worktree turns the changed files and code into the main view, with the agent's terminal on the right.
-- Selecting a `path:line` reference in any terminal jumps the code view to that line.
+- Selecting or cmd-clicking a `path:line` reference in any terminal jumps the code view to that line.
 
 ![herdr-ja](preview.png)
 
@@ -20,7 +20,7 @@ A Japanese layout for [herdr-app](https://herdr.dev) built around git worktrees.
   - `ja-worktree`: the new/open worktree dialog. It opens worktrees as tabs in the current space and closes only the tabs inside a removed worktree.
   - `ja-tabs`: the tab bar, with ファイル / 変更 buttons that switch the worktree view when it is open.
   - `ja-agents`, `ja-pane`, `ja-workspace-chrome`, `ja-workspace-status`, `ja-menu`, `ja-new-menu`, `ja-picker`, `ja-help`, `ja-machine-add`, `ja-toast`: translated versions of the shipped mods.
-  - `ja-prompt`, `ja-confirm`: the rename and close dialogs, which `ja-menu` and `ja-tabs` route to.
+  - `ja-prompt`, `ja-confirm`: the rename and close dialogs, which `ja-menu`, `ja-tabs` and `ja-files` route to.
 - `keys.json`: shortcuts scoped to the `ja` layout. F2 renames the tab, Shift+F2 renames the space, `cmd-w` closes the tab, `cmd-p` opens the picker, `cmd-/` opens help.
 
 ## Requirements
@@ -66,7 +66,24 @@ Mods reload live, so there is no need to restart the app. If `keys.json` in the 
   - Otherwise the files view opens the file at that line.
 - **Scroll a long diff line:** swipe sideways on the trackpad, Shift + mouse wheel, or drag the thin bar under the diff.
 - **Search files:** type in the bar above the file tree. Switch between ファイル名 and 内容, and toggle Aa / ab / .*.
-- **Read and edit files:** code opens in a syntax-colored editor you can type in. Save with `cmd-s` or the header's 「● 保存」 button; opening another file saves unsaved edits first. A file changed elsewhere since you opened it is not overwritten; you get a notice instead. Files on another machine, and files too large to load whole, are read-only.
+- **Read and edit files:** code opens in a syntax-colored editor you can type in, laid out like VS Code.
+  - Open files sit in tabs. A file opened with a single click is a preview tab (italic name) that the next file replaces; edit it or double-click to keep it. Middle-click or `×` closes a tab.
+  - Unsaved tabs show `●` and keep their edits when you switch tabs. Closing an unsaved tab asks 保存 / 保存しない / キャンセル.
+  - Save with `cmd-s` or 保存 at the right of the tab bar. 破棄 asks, then reverts to the saved contents. Auto save (one second after you stop typing) can be turned on from the status bar.
+  - A file changed elsewhere since you opened it is not overwritten; you get a notice instead. Files on another machine, and files too large to load whole, are read-only.
+  - Breadcrumbs sit under the tabs; clicking a folder opens it in the tree.
+  - The status bar shows line and column, indentation, encoding, line endings, language, word wrap and auto save. Click indentation, wrap or auto save to change it.
+
+  | Key | Action |
+  | --- | --- |
+  | `cmd-s` | Save |
+  | `cmd-f` | Find in file (Aa / ab / .*, Enter next, Shift+Enter previous) |
+  | `cmd-alt-f` | Replace (Enter one, `cmd-enter` all) |
+  | `cmd-g` / `cmd-shift-g` | Next / previous match |
+  | `ctrl-g` | Go to line (`12` or `12:5`) |
+  | `alt-z` | Toggle word wrap |
+  | `Esc` | Close find or go to line |
+- **Open files from a terminal:** cmd-click a `store/reins.ts:26` in an agent's output to open that line in the file view on the left. Files outside the terminal's folder still open in your usual app.
 - **Copy:** select text in the code view or in the Markdown preview and press `cmd-c`. Markdown renders as a preview with its images; switch to コード to edit it.
 - **Fold changes:** click a folder heading in the changes list to fold it. A folded heading shows its file count and `+add −del`.
 - **Right-click a file or folder:** copy its relative or absolute path. In the file tree you can also create a file or folder, rename, or delete (on the local Mac, delete moves to the Trash).

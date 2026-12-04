@@ -1,5 +1,6 @@
 // A lazy file browser for the focused pane's folder, with bounded previews.
-// 日本語版: このマシンのファイルはその場で編集できる（cmd-s か「保存」で保存。別のファイルを開くときは自動で保存）。
+// 日本語版: このマシンのファイルはその場で編集できる。VS Code のように、開いたファイルはタブで並び、未保存の変更はタブを切り替えても残る。
+// cmd-s で保存、「破棄」で保存されている内容に戻す。cmd-f で検索、cmd-alt-f で置換、ctrl-g で行へ移動、alt-z で折り返し。
 import { View, div, svg, image } from "gpui-kit";
 import { exists, mkdir, writeFile } from "fs/promises";
 import { Buffer } from "buffer";
@@ -136,6 +137,40 @@ function palette(t) {
   const light = hex ? (parseInt(hex.slice(0, 2), 16) * 299 + parseInt(hex.slice(2, 4), 16) * 587 + parseInt(hex.slice(4, 6), 16) * 114) / 1000 > 140 : false;
   return light ? LIGHT : DARK;
 }
+// 日本語版: ステータスバーに出す言語名（VS Code の表記）。
+const LANG_NAME = { javascript: "JavaScript", typescript: "TypeScript", tsx: "TypeScript JSX", ruby: "Ruby", python: "Python", bash: "Shell Script", yaml: "YAML", toml: "TOML",
+  json: "JSON", markdown: "Markdown", html: "HTML", svelte: "Svelte", erb: "ERB", css: "CSS", go: "Go", rust: "Rust", java: "Java", kotlin: "Kotlin", swift: "Swift", php: "PHP",
+  sql: "SQL", c: "C", cpp: "C++", csharp: "C#", lua: "Lua", elixir: "Elixir", graphql: "GraphQL", proto: "Protocol Buffers", diff: "Diff", zig: "Zig", scala: "Scala", make: "Makefile", text: "プレーンテキスト" };
+// 日本語版: ファイルアイコンの色（拡張子ごと。vscode-icons に近い色）。
+const ICON_COLOR = { js: "#e8d44d", mjs: "#e8d44d", cjs: "#e8d44d", jsx: "#61dafb", ts: "#3178c6", mts: "#3178c6", cts: "#3178c6", tsx: "#61dafb", json: "#cbcb41", jsonc: "#cbcb41",
+  md: "#519aba", markdown: "#519aba", mdx: "#519aba", rb: "#cc342d", erb: "#cc342d", rake: "#cc342d", py: "#3d7ab3", go: "#00add8", rs: "#dea584", java: "#e76f00", kt: "#a97bff",
+  swift: "#f05138", php: "#8892bf", css: "#42a5f5", scss: "#cd6799", html: "#e34c26", htm: "#e34c26", vue: "#41b883", svelte: "#ff3e00", sh: "#89e051", bash: "#89e051", zsh: "#89e051",
+  yml: "#cb4b16", yaml: "#cb4b16", toml: "#9c4221", sql: "#dad8d8", c: "#599eff", h: "#a074c4", cpp: "#f34b7d", cs: "#68217a", lua: "#51a0cf", ex: "#a074c4", exs: "#a074c4",
+  graphql: "#e535ab", gql: "#e535ab", lock: "#8a8a8a", env: "#faf743", svg: "#ffb13b", png: "#a074c4", jpg: "#a074c4", jpeg: "#a074c4", gif: "#a074c4", webp: "#a074c4" };
+const iconColor = (path, t) => ICON_COLOR[extOf(path)] ?? (/^\.env/.test(path.split("/").pop()) ? ICON_COLOR.env : t.muted);
+// 日本語版: ファイルのインデントを推定する（タブかスペースか、何文字か）。先頭 2,000 行だけ見る。
+function detectIndent(text) {
+  let tabs = 0, spaces = 0, prev = 0;
+  const steps = {};
+  for (const line of text.split("\n", 2000)) {
+    if (line.startsWith("\t")) { tabs++; continue; }
+    const m = /^( +)\S/.exec(line);
+    if (!m) { if (/\S/.test(line)) prev = 0; continue; }
+    spaces++;
+    const d = Math.abs(m[1].length - prev);
+    prev = m[1].length;
+    if (d >= 2 && d <= 8) steps[d] = (steps[d] ?? 0) + 1;
+  }
+  if (tabs > spaces) return { tabs: true, size: 4 };
+  const size = Number(Object.entries(steps).sort((a, b) => b[1] - a[1])[0]?.[0]);
+  return { tabs: false, size: size || 2 };
+}
+// 日本語版: カーソル位置（1 始まりの行・列）。
+function lineCol(text, offset) {
+  let line = 1, from = 0, i;
+  while ((i = text.indexOf("\n", from)) >= 0 && i < offset) { line++; from = i + 1; }
+  return { line, col: offset - from + 1 };
+}
 const PER_FOLDER = 500, TOTAL = 5000;
 // 日本語版: マークダウンはレンダリングして、画像はそのまま表示する。
 const IMG = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "tif", "tiff", "avif"]);
@@ -207,7 +242,7 @@ async function directory(path, on) {
   return out;
 }
 
-export default class Files extends View {
+class Files extends View {
   init(_props, cx) {
     this.uid = `${Date.now()}-${Math.random()}`; this.opSeen = shared("ja-fileop")?.at ?? 0;
     this.saved = new Map(); this.imgs = new Map(); this.hitClosed = new Set();
@@ -221,10 +256,24 @@ export default class Files extends View {
     this.search.on("submit", (_e, cx) => this.runSearch(cx, true));
     this.search.on("focus", (_e, cx) => { this.searchFocus = true; cx.notify(); });
     this.search.on("blur", (_e, cx) => { this.searchFocus = false; cx.notify(); });
+    // 日本語版: エディタのタブ・検索・行へ移動・表示の設定。
+    this.tabs = []; this.tab = null; this.editSeen = shared("ja-editop")?.at ?? 0;
+    const pref = (k) => { try { return localStorage.getItem(k) === "1"; } catch { return false; } };
+    this.wrap = pref("files-wrap"); this.autoSave = pref("files-autosave");
+    this.find = null; this.findOpt = { case: false, word: false, regex: false }; this.hits = []; this.hit = -1; this.findError = null;
+    this.findIn = InputState.new({ placeholder: "検索" });
+    this.findIn.on("change", (_e, cx) => { this.findUpdate(); this.findGo(0, cx); });
+    this.findIn.on("submit", (_e, cx) => this.findGo(1, cx));
+    this.replIn = InputState.new({ placeholder: "置換" });
+    this.replIn.on("submit", (_e, cx) => this.replaceOne(cx));
+    this.gotoIn = InputState.new({ placeholder: "行番号を入力して Enter" });
+    this.gotoIn.on("submit", (_e, cx) => this.gotoLine(cx));
     this.refresh(cx);
     cx.timer.every(10000, cx => this.refresh(cx));
     // 選択の変化では再描画されないことがあるので、見えている間は 0.4 秒ごとに確かめる。
-    cx.timer.every(400, (cx) => { this.takeOp(cx); if (shown("files")) watchSelection(this, cx, (ref, cx) => this.jumpFile(ref, cx)); });
+    cx.timer.every(400, (cx) => { this.takeOp(cx); this.takeEditOp(cx); if (shown("files")) watchSelection(this, cx, (ref, cx) => this.jumpFile(ref, cx)); });
+    // 日本語版: カーソルが動いたらステータスバーの行・列を描き直す（エディタは移動を知らせないので見に行く）。
+    cx.timer.every(150, (cx) => { if (this.cursor()) cx.notify(); });
   }
 
   async fileList(force) {
@@ -318,9 +367,12 @@ export default class Files extends View {
       if (o.op === "newdir") this.folders.add(target);
       if (o.op === "newdir" && target.includes("/")) { let p = target; while (p.includes("/")) { p = p.slice(0, p.lastIndexOf("/")); this.folders.add(p); } }
       if (o.op === "newfile" && target.includes("/")) { let p = target; while (p.includes("/")) { p = p.slice(0, p.lastIndexOf("/")); this.folders.add(p); } }
-      if (this.file && gone(this.file)) this.show(null);
-      else if (this.file && moved(this.file) !== this.file) this.show(moved(this.file), cx);
-      if (o.op === "newfile") this.show(target, cx);
+      // 日本語版: 消したファイルのタブは閉じ、名前を変えたファイルのタブは新しい名前で開いたままにする。
+      for (const tab of [...this.tabs]) {
+        if (gone(tab.file)) this.closeTab(tab, cx, true);
+        else if (moved(tab.file) !== tab.file) tab.file = moved(tab.file);
+      }
+      if (o.op === "newfile") this.show(target, cx, null, true);
       this.list = null; this.loading = false; this.refresh(cx); cx.notify();
     });
   }
@@ -329,13 +381,17 @@ export default class Files extends View {
   async jumpFile(ref, cx) {
     if (key() !== this.context?.key) this.refresh(cx);
     let path = ref.path;
+    // 日本語版: ターミナルのリンク（link.js）からは絶対パスで来る。今のフォルダの中ならフォルダからのパスにする。
+    const inside = Boolean(this.root) && path.startsWith(this.root + "/");
+    if (inside) path = path.slice(this.root.length + 1);
     const files = await this.fileList().catch(() => []);
     if (!files.includes(path)) {
       const hits = files.filter((f) => f.endsWith("/" + path) || path.endsWith("/" + f));
-      if (!hits.length) return;
-      path = hits.sort((a, b) => a.length - b.length)[0];
+      // 一覧に出ないファイル（node_modules など）も、フォルダの中と分かっていればそのまま開く。
+      if (!hits.length && !inside) return;
+      if (hits.length) path = hits.sort((a, b) => a.length - b.length)[0];
     }
-    this.show(path, cx, ref.line ? { from: ref.line, to: ref.end ?? ref.line } : null);
+    this.show(path, cx, ref.line ? { from: ref.line, to: ref.end ?? ref.line, col: ref.col ?? null } : null);
   }
 
   watch(root, cx) {
@@ -366,12 +422,13 @@ export default class Files extends View {
     this.stale = false;
     const { cwd, on } = location(), next = key();
     if (next !== this.context?.key) {
-      if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file });
+      // 日本語版: タブ（未保存の変更も）はフォルダごとに取っておき、戻ってきたらそのまま出す。
+      if (this.context) this.saved.set(this.context.key, { folders: this.folders, tabs: this.tabs, tab: this.tab });
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.stats = {}; this.show(null); this.watched = null; this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.stats = {}; this.watched = null; this.error = null; this.limited = false;
       this.loading = false;
-      if (saved?.file) this.show(saved.file, cx);
+      this.tabs = saved?.tabs ?? []; this.tab = saved?.tab ?? null; this.find = null; this.gotoOpen = false; this.hits = [];
     }
     if (!cwd || this.loading) return;
     const context = this.context;
@@ -432,92 +489,334 @@ export default class Files extends View {
     cx.notify();
   }
 
-  show(path, cx, target) {
-    // 日本語版: 未保存の変更は、ほかのファイルを開く前に保存する（同じファイルを開き直すときも）。
-    const saving = this.writeOut();
-    this.code?.release(); this.code = null; this.file = path; this.fileError = null; this.target = target ?? null;
-    this.md = null; this.img = null; this.text = null; this.orig = null; this.dirty = false; this.editable = false;
-    if (!path || !cx) return;
-    const context = this.context, root = this.root, on = this.on;
-    this.imgs = new Map();
-    if (IMG.has(extOf(path))) { this.img = { path }; return; }
-    cx.spawn(async cx => {
+  // 日本語版: ファイルをタブで開く。VS Code と同じく、一覧から 1 回押して開いたタブは「プレビュー」（名前が斜体）で、
+  // 次に開いたファイルと入れ替わる。編集する・ダブルクリックする・タブをダブルクリックすると、そのまま残る。
+  show(path, cx, target, pin) {
+    if (!path) { this.tab = null; return; }
+    let tab = this.tabs.find((t) => t.file === path);
+    if (!tab) {
+      tab = { file: path, root: this.root, on: this.on, preview: !pin, code: null, text: null, orig: null, dirty: false, editable: false, md: null, img: null, fileError: null, target: null, saving: false };
+      const old = pin ? -1 : this.tabs.findIndex((t) => t.preview && !t.dirty && !t.saving);
+      if (old >= 0) { this.tabs[old].code?.release(); this.tabs[old].closed = true; this.tabs[old] = tab; }
+      else { const at = this.tabs.indexOf(this.tab); this.tabs.splice(at < 0 ? this.tabs.length : at + 1, 0, tab); }
+    } else if (pin) tab.preview = false;
+    this.tab = tab; tab.target = target ?? null;
+    if (this.find) this.findUpdate();
+    if (!cx) return;
+    this.revealInTree(path, cx);
+    if (!tab.code && !tab.img && !tab.fileError) this.load(tab, cx);
+    else if (target && tab.code) cx.spawn(async (cx) => { await this.reveal(tab, target, cx); });
+    cx.notify();
+  }
+
+  load(tab, cx) {
+    if (tab.loading) return;
+    const path = tab.file;
+    if (IMG.has(extOf(path))) { tab.img = { path }; return; }
+    tab.loading = true;
+    cx.spawn(async (cx) => {
       try {
-        await saving;
-        const text = await readTextFile(`${root}/${path}`, { on });
-        if (this.file !== path || !this.current(context)) return;
-        if (text === null) { this.fileError = "このファイルはもうありません"; return; }
-        if (text.includes("\0")) { this.fileError = "バイナリファイルのためプレビューできません"; return; }
+        const text = await readTextFile(`${tab.root}/${path}`, { on: tab.on });
+        if (tab.closed) return;
+        if (text === null) { tab.fileError = "このファイルはもうありません"; return; }
+        if (text.includes("\0")) { tab.fileError = "バイナリファイルのためプレビューできません"; return; }
         if (MD.has(extOf(path))) {
           const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-          this.md = { path, dir, blocks: mdBlocks(text.length > 400000 ? text.slice(0, 400000) : text, dir) };
+          tab.md = { path, dir, blocks: mdBlocks(text.length > 400000 ? text.slice(0, 400000) : text, dir) };
         }
-        // 日本語版: コードはエディタで表示する（色付き・選択してコピーできる）。省略したファイルと別マシンのファイルは読むだけ。
+        // 省略したファイルと別マシンのファイルは読むだけ。
         const cut = text.length > 400000;
-        this.text = cut ? text.slice(0, 400000) + "\n…（以下省略）" : text;
-        this.orig = text; this.editable = !cut && !on;
-        this.makeEditor(path, !this.editable);
-        if (target) { cx.notify(); await this.reveal(this.text, target, cx); }
-      } catch { if (this.file === path && this.current(context)) this.fileError = "このファイルはプレビューできません（バイナリ・大きすぎる・読めない）"; }
-      finally { cx.notify(); }
+        tab.text = cut ? text.slice(0, 400000) + "\n…（以下省略）" : text;
+        tab.orig = text; tab.editable = !cut && !tab.on;
+        tab.eol = text.includes("\r\n") ? "CRLF" : "LF"; tab.indent = detectIndent(tab.text);
+        this.makeEditor(tab);
+        if (this.tab === tab && this.find) this.findUpdate();
+        if (tab.target && this.tab === tab) { cx.notify(); await this.reveal(tab, tab.target, cx); }
+      } catch { if (!tab.closed) tab.fileError = "このファイルはプレビューできません（バイナリ・大きすぎる・読めない）"; }
+      finally { tab.loading = false; cx.notify(); }
     });
   }
 
-  makeEditor(path, readonly) {
-    if (this.code || this.text === null) return;
+  makeEditor(tab) {
+    if (tab.code || tab.text === null) return;
     const t = theme(), pal = palette(t);
-    const code = EditorState.new({ language: langFor(path), readonly, value: this.text,
-      font_family: settings().font_family, font_size: 12,
+    const code = EditorState.new({ language: langFor(tab.file), readonly: !tab.editable, value: tab.text,
+      font_family: settings().font_family, font_size: 12, soft_wrap: this.wrap, tab_size: tab.indent.size, hard_tabs: tab.indent.tabs,
       syntax: Object.fromEntries(Object.entries(pal).filter(([k]) => k !== "text")) });
     code.on("change", (_e, cx) => {
-      if (this.code !== code) return;
-      const dirty = this.editable && code.value() !== this.orig;
-      if (dirty !== this.dirty) { this.dirty = dirty; cx.notify(); }
+      if (tab.code !== code) return;
+      const dirty = tab.editable && code.value() !== tab.orig;
+      if (dirty) tab.preview = false;
+      if (this.tab === tab && this.find) this.findUpdate();
+      if (dirty && this.autoSave) this.autoSaveLater(tab, cx);
+      tab.dirty = dirty;
+      cx.notify();
     });
-    this.code = code;
+    tab.code = code;
+  }
+
+  // 日本語版: 自動保存。最後の入力から 1 秒たったら保存する（VS Code の afterDelay と同じ）。
+  autoSaveLater(tab, cx) {
+    const seq = tab.autoSeq = (tab.autoSeq ?? 0) + 1;
+    cx.spawn(async (cx) => {
+      await cx.sleep(1000);
+      if (tab.autoSeq !== seq || !tab.dirty || tab.saving || tab.closed) return;
+      tab.saving = true; cx.notify();
+      try { await this.writeOut(tab); } finally { tab.saving = false; cx.notify(); }
+    });
   }
 
   // 日本語版: 編集中の内容を書き込む。読んだときから外で書き換わっていたら、上書きせずに知らせる。
-  writeOut() {
-    const code = this.code, file = this.file, root = this.root;
-    if (!code || !file || !this.dirty || !this.editable) return Promise.resolve(true);
-    const text = code.value(), orig = this.orig;
-    return writeTextFile(`${root}/${file}`, text, orig).then(() => {
-      if (this.code === code) {
-        this.orig = text; this.dirty = code.value() !== text;
-        if (this.md?.path === file) this.md = { ...this.md, blocks: mdBlocks(text, this.md.dir) };
+  writeOut(tab) {
+    const code = tab?.code;
+    if (!code || !tab.dirty || !tab.editable) return Promise.resolve(true);
+    const text = code.value(), orig = tab.orig;
+    return writeTextFile(`${tab.root}/${tab.file}`, text, orig).then(() => {
+      if (tab.code === code) {
+        tab.orig = text; tab.dirty = code.value() !== text;
+        if (tab.md) tab.md = { ...tab.md, blocks: mdBlocks(text, tab.md.dir) };
       }
       return true;
     }, (e) => {
-      notify({ title: "保存できませんでした", body: `${file}: ${/stale|match|changed/i.test(String(e)) ? "ほかで書き換えられています。開き直してから編集してください" : String(e?.message ?? e)}`, level: "error", timeout: 8000 });
+      notify({ title: "保存できませんでした", body: `${tab.file}: ${/stale|match|changed/i.test(String(e)) ? "ほかで書き換えられています。変更を破棄して開き直してから編集してください" : String(e?.message ?? e)}`, level: "error", timeout: 8000 });
       return false;
     });
   }
 
   save(cx) {
-    if (!this.dirty || this.saving) return;
-    this.saving = true; cx.notify();
+    const tab = this.tab;
+    if (!tab?.dirty || tab.saving) return;
+    tab.saving = true; cx.notify();
     cx.spawn(async (cx) => {
-      try { await this.writeOut(); } finally { this.saving = false; cx.notify(); }
+      try { await this.writeOut(tab); } finally { tab.saving = false; cx.notify(); }
     });
   }
 
-  // 行（と一致した文字列）を選択して、そこまでスクロールさせる。
-  async reveal(text, target, cx) {
-    const r = lineRange(text, target.from, target.to);
-    if (!r || !this.code) return;
+  // 日本語版: 未保存の変更を捨てて、保存されている内容（ファイルを読んだとき・最後に保存したときの内容）に戻す。
+  discard(tab, cx) {
+    if (!tab?.code || !tab.dirty) return;
+    tab.autoSeq = (tab.autoSeq ?? 0) + 1;
+    tab.code.set_value(tab.orig); tab.dirty = false;
+    if (this.tab === tab && this.find) this.findUpdate();
+    cx.notify();
+  }
+
+  // 日本語版: 確認ダイアログ（ja-confirm）。答えは共有の値 ja-editop で戻ってくる（takeEditOp）。
+  ask(op, tab) {
+    const name = tab.file.split("/").pop(), args = { uid: this.uid, path: tab.file, root: tab.root };
+    if (op === "close") openOverlay({ mod: "ja-confirm", kind: "dialog", width: 460, height: 190, props: { title: `「${name}」への変更を保存しますか？`,
+      detail: "保存しない場合、変更は失われます。", yes: "保存", alt: { label: "保存しない", args: { op: "close-discard" } },
+      command: { shared: "ja-editop", args: { ...args, op: "close-save" } } } });
+    else openOverlay({ mod: "ja-confirm", kind: "dialog", width: 460, height: 190, props: { title: `「${name}」の変更を破棄しますか？`,
+      detail: "保存していない変更を取り消して、保存されている内容に戻します。この操作は元に戻せません。", yes: "破棄",
+      command: { shared: "ja-editop", args: { ...args, op: "discard" } } } });
+  }
+
+  takeEditOp(cx) {
+    const o = shared("ja-editop");
+    if (!o || o.at <= this.editSeen) return;
+    this.editSeen = o.at;
+    if (o.uid !== this.uid || Date.now() - o.at > 30000) return;
+    const tab = this.tabs.find((t) => t.file === o.path && t.root === o.root);
+    if (!tab) return;
+    if (o.op === "discard") this.discard(tab, cx);
+    else if (o.op === "close-discard") this.closeTab(tab, cx, true);
+    else if (o.op === "close-save") cx.spawn(async (cx) => {
+      tab.saving = true; cx.notify();
+      let ok = false;
+      try { ok = await this.writeOut(tab); } finally { tab.saving = false; }
+      if (ok) this.closeTab(tab, cx, true);
+      cx.notify();
+    });
+  }
+
+  // 日本語版: タブを閉じる。未保存なら「保存 / 保存しない / キャンセル」を聞く。
+  closeTab(tab, cx, force) {
+    if (!force && tab.dirty) { this.ask("close", tab); return; }
+    const i = this.tabs.indexOf(tab);
+    if (i < 0) return;
+    tab.code?.release(); tab.code = null; tab.closed = true;
+    this.tabs.splice(i, 1);
+    if (this.tab === tab) { this.tab = this.tabs[i] ?? this.tabs[i - 1] ?? null; this.find = null; this.gotoOpen = false; this.hits = []; }
+    cx?.notify();
+  }
+
+  // 日本語版: 開いたファイルのフォルダをツリーで開く（VS Code の「エクスプローラーで表示」）。
+  revealInTree(path, cx) {
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join("/");
+      if (!this.folders.has(dir)) this.toggle(dir, cx);
+    }
+  }
+
+  // 行（と一致した文字列）を選択して、そこまでスクロールさせる。列があればカーソルをそこに置く。
+  async reveal(tab, target, cx) {
+    const code = tab.code, text = code?.value();
+    const r = text == null ? null : lineRange(text, target.from, target.to);
+    if (!r) return;
     let { start, end } = r;
-    if (target.re) {
+    if (target.col && target.from === target.to) start = end = Math.min(end, start + target.col - 1);
+    else if (target.re) {
       target.re.lastIndex = 0;
       const m = target.re.exec(text.slice(start, end));
       if (m && m[0]) { start += m.index; end = start + m[0].length; }
     }
     // 先に少し下の行へカーソルを置いてから戻し、目的の行が画面の端に張りつかないようにする。
     const below = lineRange(text, target.to + 12, target.to + 12) ?? { start: text.length, end: text.length };
-    const code = this.code;
     code.set_selected_range({ start: below.start, end: below.start });
     cx.notify(); await cx.sleep(80);
-    if (this.code === code) code.set_selected_range({ start, end });
+    if (tab.code === code) code.set_selected_range({ start, end });
+  }
+
+  // 日本語版: カーソル位置が変わったら覚え直して true を返す（ステータスバー用）。
+  cursor() {
+    const tab = this.tab, code = tab?.code;
+    if (!code) return false;
+    const r = code.selected_range(), p = tab.pos;
+    if (p && p.start === r.start && p.end === r.end && p.code === code) return false;
+    const lc = lineCol(code.value(), r.start);
+    tab.pos = { code, start: r.start, end: r.end, line: lc.line, col: lc.col, sel: Math.abs(r.end - r.start) };
+    return true;
+  }
+
+  // 日本語版: ファイル内の検索・置換（VS Code の cmd-f / cmd-alt-f）。
+  openFind(replace, cx) {
+    const code = this.tab?.code;
+    if (!code) return;
+    this.gotoOpen = false;
+    const r = code.selected_range(), sel = code.value().slice(Math.min(r.start, r.end), Math.max(r.start, r.end));
+    if (sel && !sel.includes("\n") && sel.length <= 200) this.findIn.set_value(sel);
+    this.find = { replace: Boolean(replace) && this.tab.editable };
+    this.findUpdate();
+    this.findIn.focus();
+    cx.notify();
+  }
+
+  closeFind(cx) {
+    this.find = null; this.gotoOpen = false; this.hits = [];
+    this.tab?.code?.focus();
+    cx.notify();
+  }
+
+  findUpdate() {
+    const code = this.tab?.code, q = this.findIn.value();
+    this.hits = []; this.hit = -1; this.findError = null;
+    if (!code || !q) return;
+    let re;
+    try { re = matcher(q, this.findOpt); } catch { this.findError = "正規表現が正しくありません"; return; }
+    this.findRe = re;
+    const text = code.value();
+    let m;
+    while ((m = re.exec(text)) && this.hits.length < 20000) {
+      if (!m[0]) { re.lastIndex++; continue; }
+      this.hits.push({ start: m.index, end: m.index + m[0].length });
+    }
+    const r = code.selected_range();
+    this.hit = this.hits.findIndex((h) => h.start === r.start && h.end === r.end);
+  }
+
+  // dir: 1 で次、-1 で前、0 でカーソル位置から最初の一致。
+  findGo(dir, cx) {
+    const code = this.tab?.code, hits = this.hits;
+    if (!code || !hits.length) { cx.notify(); return; }
+    const r = code.selected_range(), cur = hits.findIndex((h) => h.start === r.start && h.end === r.end);
+    let n;
+    if (dir === 0) n = cur >= 0 ? cur : hits.findIndex((h) => h.start >= r.start);
+    else if (cur >= 0) n = (cur + dir + hits.length) % hits.length;
+    else if (dir > 0) n = hits.findIndex((h) => h.start >= r.end);
+    else { n = -1; for (let i = hits.length - 1; i >= 0; i--) if (hits[i].start < r.start) { n = i; break; } }
+    if (n < 0) n = dir < 0 ? hits.length - 1 : 0;
+    this.hit = n;
+    code.set_selected_range(hits[n]);
+    cx.notify();
+  }
+
+  replacement(matched) {
+    const rep = this.replIn.value();
+    if (!this.findOpt.regex) return rep;
+    return matched.replace(new RegExp(this.findRe.source, this.findRe.flags.replace("g", "")), rep);
+  }
+
+  replaceOne(cx) {
+    const code = this.tab?.code;
+    if (!code || !this.tab.editable || !this.hits.length) return;
+    const r = code.selected_range(), h = this.hits.find((h) => h.start === r.start && h.end === r.end);
+    if (!h) { this.findGo(1, cx); return; }
+    code.replace(this.replacement(code.value().slice(h.start, h.end)));
+    this.findUpdate();
+    this.findGo(1, cx);
+  }
+
+  replaceAll(cx) {
+    const code = this.tab?.code;
+    if (!code || !this.tab.editable || !this.hits.length) return;
+    const text = code.value(), n = this.hits.length, re = this.findRe, rep = this.replIn.value();
+    re.lastIndex = 0;
+    const next = this.findOpt.regex ? text.replace(re, rep) : text.replace(re, () => rep);
+    // 全体を選んで置き換えると、cmd-z 1 回で戻せる。
+    code.set_selected_range({ start: 0, end: text.length });
+    code.replace(next);
+    code.set_selected_range({ start: 0, end: 0 });
+    this.findUpdate();
+    notify({ title: `${n} 件置換しました`, body: this.tab.file, level: "success", timeout: 2500 });
+    cx.notify();
+  }
+
+  // 日本語版: 行へ移動（VS Code の ctrl-g）。「12」でも「12:5」（行:列）でもよい。
+  openGoto(cx) {
+    if (!this.tab?.code) return;
+    this.find = null; this.gotoOpen = true; this.gotoIn.set_value(""); this.gotoIn.focus();
+    cx.notify();
+  }
+
+  gotoLine(cx) {
+    const tab = this.tab, code = tab?.code, m = /^\s*(\d+)(?:\s*[:,]\s*(\d+))?\s*$/.exec(this.gotoIn.value());
+    if (!code || !m) return;
+    const last = code.value().split("\n").length, line = Math.min(Math.max(1, Number(m[1])), last);
+    this.gotoOpen = false;
+    cx.spawn(async (cx) => { await this.reveal(tab, { from: line, to: line, col: m[2] ? Number(m[2]) : 1 }, cx); code.focus(); cx.notify(); });
+  }
+
+  setWrap(on, cx) {
+    this.wrap = on;
+    try { localStorage.setItem("files-wrap", on ? "1" : "0"); } catch {}
+    for (const tab of this.tabs) tab.code?.set_soft_wrap(on);
+    for (const s of this.saved.values()) for (const tab of s.tabs ?? []) tab.code?.set_soft_wrap(on);
+    cx.notify();
+  }
+
+  setAutoSave(on, cx) {
+    this.autoSave = on;
+    try { localStorage.setItem("files-autosave", on ? "1" : "0"); } catch {}
+    if (on) for (const tab of this.tabs) if (tab.dirty) this.autoSaveLater(tab, cx);
+    cx.notify();
+  }
+
+  // 日本語版: インデントを スペース 2 → スペース 4 → タブ の順に切り替える（以後の入力に効く。今ある行は変えない）。
+  cycleIndent(cx) {
+    const tab = this.tab;
+    if (!tab?.code || !tab.indent) return;
+    const i = tab.indent;
+    tab.indent = i.tabs ? { tabs: false, size: 2 } : i.size === 2 ? { tabs: false, size: 4 } : { tabs: true, size: 4 };
+    tab.code.set_tab_size(tab.indent.size, tab.indent.tabs);
+    cx.notify();
+  }
+
+  // 日本語版: エディタのキー。cmd-s 保存 / cmd-f 検索 / cmd-alt-f 置換 / cmd-g・cmd-shift-g 次・前 / ctrl-g 行へ移動 / alt-z 折り返し / Esc 閉じる。
+  editorKey(e, cx) {
+    const k = e.keystroke;
+    if (k === "cmd-s") this.save(cx);
+    else if (k === "cmd-f") this.openFind(false, cx);
+    else if (k === "cmd-alt-f") this.openFind(true, cx);
+    else if (k === "cmd-g" && this.find) this.findGo(1, cx);
+    else if ((k === "cmd-shift-g" || k === "shift-enter") && this.find) this.findGo(-1, cx);
+    else if (k === "cmd-enter" && this.find?.replace) this.replaceAll(cx);
+    else if (k === "ctrl-g") this.openGoto(cx);
+    else if (k === "alt-z") this.setWrap(!this.wrap, cx);
+    else if (k === "escape" && (this.find || this.gotoOpen)) this.closeFind(cx);
+    else return;
+    cx.stop_propagation();
   }
 
   // 画像の表示元。image() はアプリのフォルダ内しか読めないので、data/ja-files/preview/ に写してから出す。
@@ -595,11 +894,13 @@ export default class Files extends View {
       if (entry.dir) {
         for (const k of Object.keys(this.marks)) if (k.startsWith(abs + "/")) { changed = true; add += this.stats[k]?.add ?? 0; del += this.stats[k]?.del ?? 0; }
       } else if (mark) { changed = true; add = this.stats[abs]?.add ?? 0; del = this.stats[abs]?.del ?? 0; }
-      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx))
+      // 日本語版: 開いているファイルは強調する。ダブルクリックで開くと、プレビューではない普通のタブになる。
+      out.push(h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer()
+        .when(!entry.dir && this.file === path, (e) => e.bg(t.selected)).hover(s => s.bg(t.hover))
+        .on_click((e, cx) => entry.dir ? this.toggle(path, cx) : this.show(path, cx, null, e.click_count >= 2))
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); pathMenu(path, abs, entry.dir, this.ops()); })
         .child(entry.dir ? svg(`mods/ja-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
-        .child(svg(`mods/ja-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
+        .child(svg(`mods/ja-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(entry.dir ? t.muted : iconColor(path, t)))
         .child(div().flex_1().min_w(0).truncate().when(changed, el => el.text_color(mark === "A" ? t.ansi2 : mark === "D" ? t.ansi1 : t.foreground)).child(entry.name))
         .when(add > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi2).when(entry.dir, e => e.opacity(0.75)).child(`+${add}`)))
         .when(del > 0, el => el.child(div().flex_none().text_size(11).text_color(t.ansi1).when(entry.dir, e => e.opacity(0.75)).child(`\u2212${del}`)))
@@ -653,8 +954,8 @@ export default class Files extends View {
       for (const { path } of r.items) {
         const i = path.lastIndexOf("/"), name = path.slice(i + 1), dir = i < 0 ? "" : path.slice(0, i);
         out.push(h_flex().id(`found-${path}`).h(28).flex_none().px(8).gap(7).items_center().rounded(7).cursor_pointer().when(this.file === path, (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
-          .tooltip(path).on_click((_e, cx) => this.show(path, cx)).on_mouse_down("right", () => pathMenu(path, `${this.root}/${path}`, false, this.ops()))
-          .child(svg("mods/ja-files/file.svg").size(14).flex_none().text_color(t.muted))
+          .tooltip(path).on_click((e, cx) => this.show(path, cx, null, e.click_count >= 2)).on_mouse_down("right", () => pathMenu(path, `${this.root}/${path}`, false, this.ops()))
+          .child(svg("mods/ja-files/file.svg").size(14).flex_none().text_color(iconColor(path, t)))
           .child(div().flex_none().max_w(240).truncate().child(name))
           .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir)));
       }
@@ -671,7 +972,7 @@ export default class Files extends View {
       out.push(h_flex().id(`hitfile-${path}`).h(26).flex_none().px(8).gap(7).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(path).on_mouse_down("right", () => pathMenu(path, `${this.root}/${path}`, false, this.ops()))
         .on_click((_e, cx) => { if (shut) this.hitClosed.delete(path); else this.hitClosed.add(path); cx.notify(); })
         .child(svg(`mods/ja-files/chevron-${shut ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim))
-        .child(svg("mods/ja-files/file.svg").size(13).flex_none().text_color(t.muted))
+        .child(svg("mods/ja-files/file.svg").size(13).flex_none().text_color(iconColor(path, t)))
         .child(div().flex_none().max_w(220).truncate().font_semibold().child(name))
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir))
         .child(div().flex_none().px(5).rounded(8).bg(t.raised).text_size(10).text_color(t.muted).child(String(hits.length))));
@@ -703,18 +1004,20 @@ export default class Files extends View {
       .when(!searching && this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("表示はフォルダごとに 500 件、合計 5,000 件までです")));
     // 日本語版: 表示の切り替え。マークダウンは「プレビュー」、ほかは「コード」（編集できるエディタ）。どちらも文字を選んで cmd-c でコピーできる。
     const rendered = Boolean(this.md) && this.mdView !== "source" && !this.target;
-    const preview = () => this.img ? v_flex().id(`img-${this.img.path}`).flex_1().min_h(0).min_w(0).overflow_y_scrollbar().p(16).items_center().child(this.imageView(this.imageFor(this.img.path, cx), null, t, true))
+    const body = () => this.img ? v_flex().id(`img-${this.img.path}`).flex_1().min_h(0).min_w(0).overflow_y_scrollbar().p(16).items_center().child(this.imageView(this.imageFor(this.img.path, cx), null, t, true))
       : rendered ? this.mdPreview(t, cx)
       : this.code ? v_flex().id(`files-editor-${this.file}`).flex_1().min_h(0).min_w(0)
-        .on_key_down((e, cx) => { if (e.keystroke === "cmd-s") { cx.stop_propagation(); this.save(cx); } })
+        .on_key_down((e, cx) => this.editorKey(e, cx))
+        .when(Boolean(this.find), (el) => el.child(this.findBar(t)))
+        .when(Boolean(this.gotoOpen), (el) => el.child(this.gotoBar(t)))
         .child(Editor.new(this.code).flex_1().min_h(0).min_w(0))
       : div().flex_1().p(12).text_color(t.dim).child(this.fileError || "ファイルを読み込み中…");
     const modes = this.md ? [["preview", "プレビュー"], ["source", "コード"]] : [];
     const current = rendered ? "preview" : "source";
-    const viewToggle = h_flex().flex_none().gap(2).p(2).rounded(6).bg(t.raised).text_size(11)
+    const viewToggle = h_flex().flex_none().gap(2).p(2).rounded(6).bg(t.background).text_size(11)
       .children(modes.map(([id, label]) => {
         const on = id === current;
-        return div().id(`view-mode-${id}`).px(7).py(2).rounded(4).cursor_pointer().bg(on ? t.selected : t.raised).text_color(on ? t.foreground : t.muted).hover(s => s.bg(t.hover))
+        return div().id(`view-mode-${id}`).px(7).py(2).rounded(4).cursor_pointer().bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted).hover(s => s.bg(t.hover))
           .tooltip(id === "source" ? "マークダウンを編集する" : "整形して表示")
           .on_click((_e, cx) => {
             this.mdView = id;
@@ -723,23 +1026,138 @@ export default class Files extends View {
           }).child(label);
       }));
     const header = h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-      .when(!modal && Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
+      .when(!modal && Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).tooltip("ファイル一覧に戻る").on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
       .child(div().font_semibold().child("ファイル"))
       .when(modal, el => el.child(div().min_w(0).truncate().text_size(12).text_color(t.dim).child(this.root ?? "")))
-      .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.file ? this.file + (this.target ? `:${this.target.from}${this.target.to > this.target.from ? "-" + this.target.to : ""}` : "") : (modal ? "" : this.root?.split(/[\\/]/).pop() ?? "")))
-      .when(Boolean(this.code) && !this.editable, el => el.child(div().flex_none().text_size(11).text_color(t.dim).tooltip(this.on ? "別のマシンのファイルは編集できません" : "大きいファイルは途中までしか読まないので編集できません").child("読み取り専用")))
-      .when(this.dirty || Boolean(this.saving), el => el.child(div().id("files-save").flex_none().px(8).py(2).rounded(5).cursor_pointer().text_size(11)
-        .bg(t.accent + "33").border_1().border_color(t.accent).hover(s => s.bg(t.hover)).tooltip("保存 (cmd-s)")
-        .on_click((_e, cx) => this.save(cx)).child(this.saving ? "保存中…" : "● 保存")))
-      .when(modes.length > 0, el => el.child(viewToggle))
+      .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(modal ? "" : this.root?.split(/[\\/]/).pop() ?? ""))
       .when(Boolean(overlay), el => el.child(div().id("files-close").ml(6).px(6).py(2).rounded(5).cursor_pointer().text_color(t.muted).hover(s => s.bg(t.hover)).tooltip("閉じる (Esc)").on_click(() => closeOverlay(overlay)).child("×")));
+    // 日本語版: エディタ部分（VS Code と同じ並び: タブ → パンくずリスト → エディタ → ステータスバー）。
+    const editorPane = () => v_flex().flex_1().min_w(0).min_h(0).h_full()
+      .when(this.tabs.length > 0, (el) => el.child(this.tabBar(t, modes.length ? viewToggle : null)))
+      .child(this.tab ? v_flex().flex_1().min_h(0).min_w(0).child(this.crumbs(t, modal)).child(body()).when(Boolean(this.code), (el) => el.child(this.statusBar(t, modal)))
+        : div().flex_1().p(12).text_color(t.dim).child("ファイルを選ぶと中身を表示します"));
     const sp = splitter(this, "files-split", 380, t);
     return v_flex().id("files").size_full().min_h(0).when(!overlay, el => el.rounded(10).border_1()).overflow_hidden().bg(t.background).border_color(t.border).text_color(t.foreground).text_size(13)
       .child(header)
       .when(modal, el => el.child(sp.track(h_flex().id("files-split").flex_1().min_h(0))
         .child(v_flex().w(sp.width).h_full().flex_none().child(this.searchBar(t)).child(tree)).child(sp.handle)
-        .child(this.file ? v_flex().flex_1().min_w(0).h_full().child(preview()) : div().flex_1().p(12).text_color(t.dim).child("ファイルを選ぶと中身を表示します"))))
+        .child(editorPane())))
       .when(!modal && !this.file, el => el.child(this.searchBar(t)).child(tree))
-      .when(!modal && Boolean(this.file), el => el.child(preview()));
+      .when(!modal && Boolean(this.file), el => el.child(editorPane()));
+  }
+
+  // 日本語版: 開いているファイルのタブ。プレビューのタブは名前が斜体、未保存は ●。中クリックか × で閉じる。
+  tabBar(t, viewToggle) {
+    const count = {};
+    for (const tb of this.tabs) { const n = tb.file.split("/").pop(); count[n] = (count[n] ?? 0) + 1; }
+    const tabs = this.tabs.map((tb) => {
+      const i = tb.file.lastIndexOf("/"), name = tb.file.slice(i + 1), dir = i < 0 ? "" : tb.file.slice(0, i), active = tb === this.tab;
+      return v_flex().id(`tab-${tb.file}`).h_full().flex_none().max_w(260).cursor_pointer().bg(active ? t.background : t.raised).border_r(1).border_color(t.border)
+        .when(!active, (e) => e.hover((s) => s.bg(t.hover))).tooltip(tb.file)
+        .on_click((e, cx) => { if (e.click_count >= 2) tb.preview = false; this.show(tb.file, cx); })
+        .on_mouse_down("middle", (_e, cx) => { cx.stop_propagation(); this.closeTab(tb, cx); })
+        .child(div().h(2).w_full().flex_none().bg(active ? t.accent : t.raised))
+        .child(h_flex().flex_1().pl(10).pr(4).gap(6).items_center()
+          .child(svg("mods/ja-files/file.svg").size(13).flex_none().text_color(iconColor(tb.file, t)))
+          .child(div().min_w(0).truncate().text_size(12).text_color(active ? t.foreground : t.muted).when(Boolean(tb.preview), (e) => e.italic()).child(name))
+          .when(count[name] > 1 && Boolean(dir), (e) => e.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir)))
+          .child(div().id(`tab-close-${tb.file}`).size(18).flex_none().flex().items_center().justify_center().rounded(4).text_size(tb.dirty ? 10 : 13)
+            .text_color(tb.dirty ? t.foreground : t.dim).hover((s) => s.bg(t.hover)).tooltip(tb.dirty ? "未保存の変更があります（閉じる）" : "閉じる")
+            .on_click((_e, cx) => { cx.stop_propagation(); this.closeTab(tb, cx); }).child(tb.dirty ? "●" : "×")));
+    });
+    const tab = this.tab;
+    const action = (id, label, tip, strong, click) => div().id(id).flex_none().px(8).py(2).rounded(5).cursor_pointer().text_size(11).border_1()
+      .bg(strong ? t.accent + "33" : t.background).border_color(strong ? t.accent : t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)).tooltip(tip)
+      .on_click((_e, cx) => click(cx)).child(label);
+    return h_flex().id("files-tabs").h(34).flex_none().bg(t.raised).border_b(1).border_color(t.border)
+      .child(h_flex().id("files-tabs-scroll").flex_1().min_w(0).h_full().overflow_x_scroll().children(tabs))
+      .child(h_flex().flex_none().px(8).gap(6).items_center()
+        .when(Boolean(tab?.code) && !tab.editable, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).tooltip(tab.on ? "別のマシンのファイルは編集できません" : "大きいファイルは途中までしか読まないので編集できません").child("読み取り専用")))
+        .when(Boolean(tab?.dirty) && !tab.saving, (el) => el.child(action("files-discard", "破棄", "保存していない変更を取り消す", false, () => this.ask("discard", tab))))
+        .when(Boolean(tab?.dirty) || Boolean(tab?.saving), (el) => el.child(action("files-save", tab.saving ? "保存中…" : "保存", "保存 (cmd-s)", true, (cx) => this.save(cx))))
+        .when(Boolean(viewToggle), (el) => el.child(viewToggle)));
+  }
+
+  // 日本語版: パンくずリスト。フォルダを押すと、ツリーでそのフォルダを開く。
+  crumbs(t, modal) {
+    const parts = this.file.split("/"), out = [];
+    parts.forEach((part, i) => {
+      const last = i === parts.length - 1, dir = parts.slice(0, i + 1).join("/");
+      if (i > 0) out.push(div().flex_none().text_color(t.dim).child("›"));
+      out.push(last
+        ? h_flex().flex_none().gap(5).items_center().text_color(t.foreground).child(svg("mods/ja-files/file.svg").size(12).flex_none().text_color(iconColor(this.file, t))).child(part)
+        : div().id(`crumb-${dir}`).flex_none().cursor_pointer().rounded(3).px(2).hover((s) => s.bg(t.hover)).tooltip("ツリーで表示")
+          .on_click((_e, cx) => {
+            if (this.query) { this.search.set_value(""); this.query = ""; this.runSearch(cx, true); }
+            this.revealInTree(dir + "/", cx);
+            if (!modal) this.show(null);
+            cx.notify();
+          }).child(part));
+    });
+    return h_flex().id("files-crumbs").h(24).flex_none().px(12).gap(4).items_center().overflow_x_scroll().text_size(12).text_color(t.muted).children(out);
+  }
+
+  // 日本語版: 検索・置換のバー（VS Code の検索ウィジェットと同じ並び）。
+  findBar(t) {
+    const btn = (id, label, tip, on, click) => div().id(id).h(22).min_w(22).px(4).flex().items_center().justify_center().flex_none().rounded(4).cursor_pointer().text_size(11)
+      .border_1().border_color(on ? t.accent : t.raised).bg(on ? t.accent + "33" : t.raised).text_color(on ? t.foreground : t.muted)
+      .hover((s) => s.bg(t.hover)).tooltip(tip).on_click((_e, cx) => click(cx)).child(label);
+    const field = (id, state) => div().id(id).w(230).h(24).px(6).flex().items_center().flex_none().rounded(4).border_1().border_color(t.border).bg(t.background)
+      .cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(state).h_full().text_size(12).text_color(t.foreground));
+    const opt = (id, label, k, tip) => btn(id, label, tip, this.findOpt[k], (cx) => { this.findOpt[k] = !this.findOpt[k]; this.findUpdate(); this.findGo(0, cx); });
+    const n = this.hits.length, q = this.findIn.value();
+    const status = this.findError ?? (!q ? "" : n ? `${this.hit >= 0 ? this.hit + 1 : "?"} / ${n}${n >= 20000 ? "+" : ""}` : "結果なし");
+    const editable = Boolean(this.tab?.editable), replace = Boolean(this.find?.replace);
+    return h_flex().flex_none().justify_end().px(16).child(v_flex().gap(4).p(6).rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_lg()
+      .child(h_flex().gap(3).items_center()
+        .when(editable, (el) => el.child(btn("find-toggle-replace", replace ? "▾" : "▸", "置換の切り替え (cmd-alt-f)", false, (cx) => { this.find = { replace: !replace }; cx.notify(); })))
+        .child(field("find-input", this.findIn))
+        .child(opt("find-case", "Aa", "case", "大文字と小文字を区別する"))
+        .child(opt("find-word", "ab", "word", "単語単位で一致"))
+        .child(opt("find-regex", ".*", "regex", "正規表現を使う"))
+        .child(div().w(76).flex_none().px(4).text_size(11).text_color(n || !q ? t.muted : t.ansi1).child(status))
+        .child(btn("find-prev", "↑", "前の一致 (shift-enter)", false, (cx) => this.findGo(-1, cx)))
+        .child(btn("find-next", "↓", "次の一致 (enter)", false, (cx) => this.findGo(1, cx)))
+        .child(btn("find-close", "×", "閉じる (esc)", false, (cx) => this.closeFind(cx))))
+      .when(replace && editable, (el) => el.child(h_flex().gap(3).items_center()
+        .child(div().w(22).flex_none())
+        .child(field("replace-input", this.replIn))
+        .child(btn("replace-one", "置換", "置換 (enter)", false, (cx) => this.replaceOne(cx)))
+        .child(btn("replace-all", "すべて置換", "すべて置換 (cmd-enter)", false, (cx) => this.replaceAll(cx))))));
+  }
+
+  // 日本語版: 行へ移動のバー。
+  gotoBar(t) {
+    const last = this.code ? this.code.value().split("\n").length : 0;
+    return h_flex().flex_none().justify_center().px(16).child(h_flex().gap(8).p(6).items_center().rounded(6).border_1().border_color(t.border).bg(t.raised).shadow_lg()
+      .child(div().id("goto-input").w(260).h(24).px(6).flex().items_center().rounded(4).border_1().border_color(t.accent).bg(t.background)
+        .cursor_text().on_mouse_down("left", (_e, cx) => cx.stop_propagation()).child(Input.new(this.gotoIn).h_full().text_size(12).text_color(t.foreground)))
+      .child(div().text_size(11).text_color(t.dim).child(`1〜${last} 行（「行:列」も可）`)));
+  }
+
+  // 日本語版: ステータスバー（行・列、インデント、文字コード、改行、言語、折り返し、自動保存）。押せる項目は押して切り替える。
+  statusBar(t, modal) {
+    const tab = this.tab;
+    this.cursor();
+    const p = tab.pos ?? { line: 1, col: 1, sel: 0 };
+    const item = (id, label, tip, click) => div().id(id).h_full().px(6).flex().items_center().flex_none()
+      .when(Boolean(tip), (e) => e.tooltip(tip))
+      .when(Boolean(click), (e) => e.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => click(cx))).child(label);
+    const indent = tab.indent ?? { tabs: false, size: 2 };
+    return h_flex().id("files-status").h(24).flex_none().px(4).items_center().overflow_hidden().border_t(1).border_color(t.border).bg(t.raised).text_size(11).text_color(t.muted)
+      .child(item("st-state", tab.saving ? "保存中…" : tab.dirty ? "● 未保存" : tab.editable ? "保存済み" : "読み取り専用"))
+      .child(div().flex_1())
+      .child(item("st-pos", `行 ${p.line}、列 ${p.col}${p.sel ? `（${p.sel} 文字選択）` : ""}`, "行へ移動 (ctrl-g)", (cx) => this.openGoto(cx)))
+      .child(item("st-indent", indent.tabs ? `タブ: ${indent.size}` : `スペース: ${indent.size}`, tab.editable ? "インデントを切り替える（スペース 2 → 4 → タブ）" : null, tab.editable ? (cx) => this.cycleIndent(cx) : null))
+      .when(modal, (el) => el.child(item("st-enc", "UTF-8")).child(item("st-eol", tab.eol ?? "LF")).child(item("st-lang", LANG_NAME[langFor(tab.file)] ?? langFor(tab.file))))
+      .child(item("st-wrap", `折り返し: ${this.wrap ? "オン" : "オフ"}`, "折り返しを切り替える (alt-z)", (cx) => this.setWrap(!this.wrap, cx)))
+      .child(item("st-auto", `自動保存: ${this.autoSave ? "オン" : "オフ"}`, "自動保存を切り替える（入力が止まって 1 秒後に保存）", (cx) => this.setAutoSave(!this.autoSave, cx)));
   }
 }
+
+// 日本語版: this.file・this.code などは、いま表に出ているタブの値（タブがなければ空）。
+for (const k of ["file", "code", "text", "orig", "dirty", "editable", "md", "img", "fileError", "target", "saving"]) {
+  Object.defineProperty(Files.prototype, k, { configurable: true, get() { return this.tab ? this.tab[k] : null; }, set(v) { if (this.tab) this.tab[k] = v; } });
+}
+
+export default Files;

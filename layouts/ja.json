@@ -5,6 +5,9 @@
     "version": "0.1.15"
   },
   "type": "row",
+  "link_handlers": [
+    "ja-files"
+  ],
   "children": [
     {
       "id": "sidebar",
